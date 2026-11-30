@@ -290,4 +290,3 @@ export function initTables() {
   });
   T.ready = true;
 }
-

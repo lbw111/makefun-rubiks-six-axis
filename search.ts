@@ -139,6 +139,28 @@ export function solveViews(views: View[]): number[] {
       if (answer !== null) best = answer;
     }
   }
+  for (const view of views) {
+    if (best !== null && best.length <= 14) return best;
+    const candidates = [];
+    for (const first of [3, 5, 6, 8, 12, 14, 15, 17]) {
+      for (const second of NEXT1[Math.floor(first / 3)]) {
+        const cube = new Cube().turn(first).turn(second).cornerMultiply(view.cube).edgeMultiply(view.cube);
+        const twist = COORD.twist.get(cube), flip = COORD.flip.get(cube), slice = Math.floor(COORD.FRtoBR.get(cube) / 24);
+        let quality = jointDistance(twist, flip, slice) * 1024;
+        for (let m = 0; m < 18; m++) {
+          const near = jointDistance(T.twist[twist * 18 + m], T.flip[flip * 18 + m], sliceMoves[slice * 18 + m]);
+          quality -= Math.max(0, 9 - near);
+        }
+        candidates.push({first, second, quality, cube});
+      }
+    }
+    candidates.sort((a, b) => a.quality - b.quality);
+    for (const {first, second, cube} of candidates.slice(0,20)) {
+      const restore = (path: number[]) => view.restore([...path, first, second]);
+      const answer = searchView({cube, restore}, best === null ? 19 : best.length - 3, 8000);
+      if (answer !== null) best = answer;
+    }
+  }
   if (best !== null) return best;
   const fallback = searchView(views[0], 30, Infinity, true);
   if (fallback === null) throw Error('No decomposition into a 12-move prefix and 18-move subgroup suffix');
