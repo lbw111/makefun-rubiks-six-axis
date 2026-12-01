@@ -1,10 +1,33 @@
 import { COORD, T, NEXT1, NEXT2, IN_MOVES2, cornerParity, initTables } from './twophase.mjs';
 import { Cube } from './cube.mjs';
 import {buildJoint, jointDistance} from './tables.ts';
+import {makeViews} from './views.ts';
 
 type View = { cube: Cube, restore: (moves: number[]) => number[] };
 const sliceMoves = new Uint16Array(495 * 18);
 let ready = false;
+const legal = NEXT1.map((moves: Int8Array) => moves.reduce((mask,m) => mask | (1 << m), 0));
+let twistMasks: Uint32Array, flipMasks: Uint32Array;
+// A single turn changes a pruning distance by -1, 0 or +1. The three
+// 18-bit masks encode those thresholds without visiting each neighbor.
+function moveMasks(size: number, move: Int32Array, distances: Uint8Array) {
+  const masks = new Uint32Array(size * 495 * 3);
+  for (let v = 0; v < size; v++) {
+    for (let s = 0; s < 495; s++) {
+      const k = v * 495 + s, d = distances[k];
+      let descent = 0, level = 0;
+      for (let m = 0; m < 18; m++) {
+        const next = distances[move[v*18+m]*495+sliceMoves[s*18+m]];
+        if (next < d) descent |= 1 << m;
+        if (next <= d) level |= 1 << m;
+      }
+      masks[k*3] = d;
+      masks[k*3+1] = descent;
+      masks[k*3+2] = level;
+    }
+  }
+  return masks;
+}
 
 function prepare() {
   if (ready) return;
@@ -15,6 +38,8 @@ function prepare() {
     }
   }
   buildJoint(sliceMoves);
+  twistMasks = moveMasks(2187, T.twist, T.sliceTwist);
+  flipMasks = moveMasks(2048, T.flip, T.sliceFlip);
   ready = true;
 }
 
@@ -86,23 +111,22 @@ function searchView(view: View, maxLength: number, expansions: number, fallback 
     // The former needs at least five moves to reach a new boundary.
     if (left < 5 && twist === 0 && flip === 0 && slice === 0) return;
     if (--remaining < 0) return;
-    const next = NEXT1[last];
+    // The child must have distance < left. All nodes except some roots
+    // already have distance <= left by construction.
+    const kt = (twist * 495 + slice) * 3, kf = (flip * 495 + slice) * 3;
+    const dt = left - twistMasks[kt], df = left - flipMasks[kf];
+    let permitted = legal[last];
+    if (dt <= 1) permitted &= dt < 0 ? 0 : twistMasks[kt+dt+1];
+    if (df <= 1) permitted &= df < 0 ? 0 : flipMasks[kf+df+1];
     const twistBase = twist * 18, flipBase = flip * 18, sliceBase = slice * 18;
-    for (let i = 0; i < next.length; i++) {
-      const m = next[i];
+    while (permitted) {
+      const m = 31 - Math.clz32(permitted & -permitted);
+      permitted &= permitted-1;
       const t = T.twist[twistBase + m], s = sliceMoves[sliceBase + m];
-      const dt = T.sliceTwist[t * 495 + s];
-      // Any two powers of one face are a single move apart. When the
-      // first exceeds this limit, the whole remaining face can be skipped.
-      if (dt > left) { i += 2 - m % 3; continue; }
-      if (dt === left) continue;
       const f = T.flip[flipBase + m];
-      const df = T.sliceFlip[f * 495 + s];
-      if (df > left) { i += 2 - m % 3; continue; }
-      if (df === left) continue;
       if (left <= 9) {
         const d = jointDistance(t, f, s);
-        if (d > left) { i += 2 - m % 3; continue; }
+        if (d > left) { permitted &= ~(7 << (m - m % 3)); continue; }
         if (d === left) continue;
       }
       path[depth] = m;
@@ -119,11 +143,72 @@ function searchView(view: View, maxLength: number, expansions: number, fallback 
   return best === null ? null : view.restore(best);
 }
 
+// Enumerate terminal turns with a shallow beam. Each beam node extends on the
+// right, so its word is exactly the suffix appended to a solution of prefix*q.
+function exploreSuffixes(view: View, incumbent: number[]) {
+  let best = incumbent;
+  const start = new Cube();
+  let beam = [{word: [] as number[], prefix: start, cube: view.cube, merit: 0}];
+  const quotas = [0,8,75,90,65,40,24,16];
+  const probes = [0,0,0,1200,1200,800,600,400];
+  for (let length = 1; length < quotas.length; length++) {
+    const candidates = [];
+    for (const node of beam) {
+      const last = length > 1 ? Math.floor(node.word[length - 2] / 3) : 6;
+      const next = length === 1 ? [3,5,6,8,12,14,15,17] : NEXT1[last];
+      for (const m of next) {
+        const prefix = node.prefix.clone().turn(m);
+        const cube = prefix.clone().cornerMultiply(view.cube).edgeMultiply(view.cube);
+        const t = COORD.twist.get(cube), f = COORD.flip.get(cube), s = Math.floor(COORD.FRtoBR.get(cube) / 24);
+        let merit = jointDistance(t, f, s) * 160;
+        for (let m = 0; m < 18; m++) {
+          const d = jointDistance(T.twist[t * 18 + m], T.flip[f * 18 + m], sliceMoves[s * 18 + m]);
+          merit -= Math.max(0, 9 - d) * 2;
+        }
+        for (let i = 0; i < 8; i++) if (cube.cp[i] === i && cube.co[i] === 0) merit -= 6;
+        for (let i = 0; i < 12; i++) if (cube.ep[i] === i && cube.eo[i] === 0) merit -= 3;
+        candidates.push({word: [...node.word,m], prefix, cube, merit});
+      }
+    }
+    candidates.sort((a,b) => a.merit - b.merit);
+    beam = candidates.slice(0, quotas[length]);
+    if (!probes[length]) continue;
+    for (const {word, cube} of beam) {
+      if (best.length <= 14) return best;
+      const restore = (moves: number[]) => view.restore([...moves, ...word]);
+      const answer = searchView({cube, restore}, best.length - length - 1, probes[length]);
+      if (answer !== null) best = answer;
+    }
+  }
+  return best;
+}
+
+function improveWindows(incumbent: number[]) {
+  let best = incumbent;
+  for (const outside of [4,6,2,8,5]) {
+    for (let left = 0; left <= outside; left++) {
+      const end = best.length - outside + left;
+      const window = best.slice(left,end);
+      if (window.length <= 7) continue;
+      const cube = new Cube().apply(window.slice().reverse().map(m => m + 2 - 2 * (m % 3)));
+      for (const view of makeViews(cube)) {
+        const improvement = searchView(view, window.length - 1, 1400);
+        if (improvement !== null) {
+          best = [...best.slice(0,left), ...improvement, ...best.slice(end)];
+          break;
+        }
+      }
+      if (best.length <= 14) return best;
+    }
+  }
+  return best;
+}
+
 export function solveViews(views: View[]): number[] {
   prepare();
   let best: number[] | null = null;
   for (const view of views) {
-    const answer = searchView(view, best === null ? 22 : best.length - 1, 240_000);
+    const answer = searchView(view, best === null ? 22 : best.length - 1, 400_000);
     if (answer !== null) best = answer;
     if (best !== null && best.length <= 14) break;
   }
@@ -161,7 +246,12 @@ export function solveViews(views: View[]): number[] {
       if (answer !== null) best = answer;
     }
   }
-  if (best !== null) return best;
+  if (best !== null) {
+    for (const view of views) {
+      if (best.length > 14) best = exploreSuffixes(view, best);
+    }
+    return improveWindows(best);
+  }
   const fallback = searchView(views[0], 30, Infinity, true);
   if (fallback === null) throw Error('No decomposition into a 12-move prefix and 18-move subgroup suffix');
   return fallback;

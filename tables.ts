@@ -19,7 +19,7 @@ const moveMaps = faceMaps.map((faces, i) => Array.from({length: 18}, (_, m) =>
 
 // The conjugate of a path is the path of conjugate moves. One spanning
 // tree supplies a word for every coordinate, shared by all three maps.
-function symmetries(size: number, next: (code: number, move: number) => number) {
+export function symmetries(size: number, next: (code: number, move: number) => number) {
   const maps = moveMaps.map(() => new Uint32Array(size));
   const seen = new Uint8Array(size);
   const queue = new Uint32Array(size);
@@ -40,7 +40,7 @@ function symmetries(size: number, next: (code: number, move: number) => number) 
 
 // Index = (horizontal mirror, vertical mirror, quarter turns). Invert in
 // reverse order when converting a raw coordinate back to its representative.
-function orbit(code: number, maps: Uint32Array[], output: Uint32Array) {
+export function orbit(code: number, maps: Uint32Array[], output: Uint32Array) {
   for (let h = 0; h < 2; h++) {
     for (let v = 0; v < 2; v++) {
       let x = h ? maps[2][code] : code;
@@ -53,7 +53,7 @@ function orbit(code: number, maps: Uint32Array[], output: Uint32Array) {
   }
 }
 
-const inverseSym = Array.from({length: 16}, (_, s) =>
+export const inverseSym = Array.from({length: 16}, (_, s) =>
   (s & 12) + ((s & 4) ? s & 3 : (-s) & 3));
 
 export function buildJoint(sliceMoves: Uint16Array) {
