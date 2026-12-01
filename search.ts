@@ -1,7 +1,7 @@
 import { COORD, T, NEXT1, NEXT2, IN_MOVES2, cornerParity } from './twophase.mjs';
 import { Cube } from './cube.mjs';
 import {buildJoint, jointDistance, sliceMoves} from './tables.ts';
-import {makeViews, reduceTurns} from './views.ts';
+import {makeViews} from './views.ts';
 
 type View = { cube: Cube, restore: (moves: number[]) => number[] };
 let ready = false;
@@ -36,7 +36,7 @@ function prepare() {
   ready = true;
 }
 
-function searchView(view: View, maxLength: number, expansions: number, fallback = false, tail?: number[]): number[] | null {
+function searchView(view: View, maxLength: number, expansions: number, fallback = false): number[] | null {
   const {cube} = view;
   const root = {
     twist: COORD.twist.get(cube), flip: COORD.flip.get(cube),
@@ -48,9 +48,8 @@ function searchView(view: View, maxLength: number, expansions: number, fallback 
   let best: number[] | null = null;
   let bound = maxLength + 1;
   let remaining = expansions;
-  const suffixAllowance = tail ? 2 : 0;
-  const phaseTwoLimit = tail ? 6 : 18;
-  const phaseOneLimit = fallback ? 12 : tail ? 14 : Infinity;
+  const phaseTwoLimit = 18;
+  const phaseOneLimit = fallback ? 12 : Infinity;
 
   // A transition either preserves permutation parity (half turn) or toggles it.
   const toggle = [1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1];
@@ -88,15 +87,7 @@ function searchView(view: View, maxLength: number, expansions: number, fallback 
     const suffix = slice * 2 + parity;
     const min = Math.max(T.sliceURFtoDLFParity[corners * 48 + suffix], T.sliceURtoDFParity[edges * 48 + suffix]);
     for (let length = min; length <= phaseTwoLimit && depth + length < bound && remaining > 0; length++) {
-      if (phaseTwo(depth, length, corners, edges, slice, parity, fallback || tail ? 6 : last)) {
-        if (tail) {
-          const joined = reduceTurns([...path.subarray(0, depth + length), ...tail]);
-          if (joined.length < bound + tail.length - suffixAllowance) {
-            best = joined;
-            bound = joined.length + suffixAllowance - tail.length;
-          }
-          return;
-        }
+      if (phaseTwo(depth, length, corners, edges, slice, parity, fallback ? 6 : last)) {
         bound = depth + length;
         best = Array.from(path.subarray(0, bound));
         if (fallback) remaining = 0;
@@ -141,38 +132,10 @@ function searchView(view: View, maxLength: number, expansions: number, fallback 
 
   const slice = Math.floor(root.slice / 24);
   const firstDepth = jointDistance(root.twist, root.flip, slice);
-  for (let length = firstDepth; length + suffixAllowance < bound && length <= phaseOneLimit && remaining > 0; length++) {
+  for (let length = firstDepth; length < bound && length <= phaseOneLimit && remaining > 0; length++) {
     phaseOne(0, length, root.twist, root.flip, slice, 6);
   }
   return best === null ? null : view.restore(best);
-}
-
-const eligibleTails: number[][] = [];
-for (const a of [3,5,6,8,12,14,15,17]) {
-  for (const b of NEXT1[Math.floor(a / 3)]) {
-    eligibleTails.push([a, b]);
-    for (const c of NEXT1[Math.floor(b / 3)]) eligibleTails.push([a, b, c]);
-  }
-}
-
-export function improveShortSubgroup(cube: Cube, prior: number[]) {
-  if (prior.length < 16) return prior;
-  prepare();
-  let best = prior;
-  const views = makeViews(cube);
-  for (let i = 1; i < views.length; i += 2) {
-    const view = views[i];
-    for (const tail of eligibleTails) {
-      const state = new Cube().apply(tail).cornerMultiply(view.cube).edgeMultiply(view.cube);
-      // Allow two extra turns before joining; opposite faces commute, and
-      // adjacent powers of a face may cancel on either side of the boundary.
-      const maxLength = best.length + 1 - tail.length;
-      const answer = searchView({cube: state, restore: view.restore}, maxLength,
-        tail.length === 2 ? 2400 : 380, false, tail);
-      if (answer) best = answer;
-    }
-  }
-  return best;
 }
 
 // Enumerate terminal turns with a shallow beam. Each beam node extends on the
@@ -242,14 +205,14 @@ export function solveViews(views: View[]): number[] {
   for (const view of views) {
     const answer = searchView(view, best === null ? 22 : best.length - 1, 400_000);
     if (answer !== null) best = answer;
-    if (best !== null && best.length <= 14) break;
+    if (best !== null && best.length <= 16) break;
   }
   // Left multiplication moves the phase-two boundary to a different coset.
   // All four side faces and both quarter turns represent distinct choices;
   // the other ten turns already belong to the phase-two subgroup.
   for (const view of views) {
     for (const m of [3, 5, 6, 8, 12, 14, 15, 17]) {
-      if (best !== null && best.length <= 14) return best;
+      if (best !== null && best.length <= 17) return best;
       const cube = new Cube().turn(m).cornerMultiply(view.cube).edgeMultiply(view.cube);
       const restore = (path: number[]) => view.restore([...path, m]);
       const answer = searchView({cube, restore}, best === null ? 20 : best.length - 2, 32_000);
@@ -257,7 +220,7 @@ export function solveViews(views: View[]): number[] {
     }
   }
   for (const view of views) {
-    if (best !== null && best.length <= 14) return best;
+    if (best !== null && best.length <= 17) return best;
     const candidates = [];
     for (const first of [3, 5, 6, 8, 12, 14, 15, 17]) {
       for (const second of NEXT1[Math.floor(first / 3)]) {
@@ -280,7 +243,7 @@ export function solveViews(views: View[]): number[] {
   }
   if (best !== null) {
     for (const view of views) {
-      if (best.length > 14) best = exploreSuffixes(view, best);
+      if (best.length > 17) best = exploreSuffixes(view, best);
     }
     return improveWindows(best);
   }
