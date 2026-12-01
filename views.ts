@@ -25,7 +25,7 @@ function rotate(cube: Cube) {
   return Cube.fromFacelets(out.join(''));
 }
 
-function inverse(cube: Cube) {
+export function inverse(cube: Cube) {
   const result = new Cube();
   for (let i = 0; i < 8; ++i) {
     result.cp[cube.cp[i]] = i;
