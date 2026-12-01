@@ -1,28 +1,21 @@
-import { Cube, FACES } from './cube.mjs';
+import { Cube, frames, inFrame } from './cube.mjs';
 
-// Project each face's row and column into a right-handed frame (R, U, F).
-const normals = [[0,1,0], [1,0,0], [0,0,1], [0,-1,0], [-1,0,0], [0,0,-1]];
-const right = [[1,0,0], [0,0,-1], [1,0,0], [1,0,0], [0,0,1], [-1,0,0]];
-const down = [[0,0,1], [0,-1,0], [0,-1,0], [0,0,-1], [0,-1,0], [0,-1,0]];
-const nextFace = [1, 2, 0, 4, 5, 3];
-const dot = (a: number[], b: number[]) => a.reduce((sum, n, i) => sum + n * b[i], 0);
-const rotation = Array.from({ length: 54 }, (_, i) => {
-  const face = Math.floor(i / 9);
-  const x = i % 3 - 1;
-  const y = Math.floor(i % 9 / 3) - 1;
-  const [r, u, f] = normals[face].map((n, j) => n + right[face][j]*x + down[face][j]*y);
-  const dest = nextFace[face];
-  const position = [u, f, r];
-  return dest*9 + (1 + dot(position, down[dest]))*3 + 1 + dot(position, right[dest]);
-});
+const cycle = frames.find(f => f.faces[0] === 1 && f.faces[1] === 2);
 
-function rotate(cube: Cube) {
-  const stickers = cube.toFacelets();
-  const out = new Array(54);
-  for (let i = 0; i < 54; ++i) {
-    out[rotation[i]] = FACES[nextFace[FACES.indexOf(stickers[i])]];
+export function reduceTurns(word: number[]) {
+  const stack: {axis: number, powers: number[]}[] = [];
+  for (const m of word) {
+    const face = Math.floor(m / 3), axis = face % 3, side = Math.floor(face / 3);
+    let last = stack.at(-1);
+    if (!last || last.axis !== axis) {
+      last = {axis, powers: [0, 0]};
+      stack.push(last);
+    }
+    last.powers[side] = (last.powers[side] + m % 3 + 1) % 4;
+    if (!last.powers[0] && !last.powers[1]) stack.pop();
   }
-  return Cube.fromFacelets(out.join(''));
+  return stack.flatMap(({axis, powers}) =>
+    powers.flatMap((p, i) => p ? [3 * (axis + 3*i) + p-1] : []));
 }
 
 export function inverse(cube: Cube) {
@@ -48,8 +41,8 @@ export function makeViews(cube: Cube) {
       restore(moves).reverse().map(m => m + 2 - 2*(m%3));
     views.push({ cube, restore }, { cube: inverse(cube), restore: restoreInverse });
     if (axis < 2) {
-      cube = rotate(cube);
-      faces = faces.map((_, i) => original[nextFace.indexOf(i)]);
+      cube = inFrame(cube,cycle);
+      faces = faces.map((_, i) => original[cycle.faces.indexOf(i)]);
     }
   }
   return views;

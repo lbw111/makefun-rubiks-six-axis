@@ -1,27 +1,15 @@
 import { Cube } from './cube.mjs';
-import { COORD, T, initTables, NEXT1, cornerParity } from './twophase.mjs';
+import { COORD, T, NEXT1, cornerParity } from './twophase.mjs';
 import { makeViews } from './views.ts';
 import { buildJoint, jointDistance } from './tables.ts';
 import { patterns, cornerMove, cornerDistance, edgeDistance, edgeTurns } from './pattern.ts';
 import { frame, priority } from './ranking.ts';
 
-let initialized = false;
-const sliceMove = new Uint16Array(495 * 18);
-function prepare() {
-  if (initialized) return;
-  initTables();
-  for (let s = 0; s < 495; s++) for(let m = 0; m < 18; m++) {
-    sliceMove[s * 18 + m] = (T.FRtoBR[s * 432 + m] / 24) | 0;
-  }
-  buildJoint(sliceMove);
-  patterns();
-  initialized = true;
-}
-
 const stride = 10;
 const maxScore = 4096;
 function beam(cube: Cube, bound: number, width: number): number[] | null {
-  prepare();
+  buildJoint();
+  patterns();
   const views = makeViews(cube).filter((_, i) => i % 2 === 0);
   const moves = views.map(({restore}) => {
     const map = new Uint8Array(18);

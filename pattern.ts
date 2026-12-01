@@ -1,11 +1,10 @@
 import { Cube } from './cube.mjs';
 import { COORD, T } from './twophase.mjs';
-import { symmetries, orbit, inverseSym } from './tables.ts';
+import { classes, twistMap as map } from './tables.ts';
 
 const N = 2187;
 const cornerClass = new Uint32Array(40320);
 const cornerSym = new Uint16Array(40320);
-const map = new Uint16Array(N * 16);
 export const cornerMove = new Uint16Array(40320 * 18);
 export const edgeMask = new Uint8Array(495 * 2048);
 const edgeDistances = new Uint8Array(11880 * 16);
@@ -17,29 +16,8 @@ export function patterns() {
   for (let cp = 0; cp < 40320; cp++) for (let m = 0; m < 18; m++) {
     cornerMove[cp * 18 + m] = T.URFtoDLF[(cp >> 1) * 18 + m] * 2 + ((cp & 1) ^ +(m % 3 !== 1));
   }
-  const cMaps = symmetries(40320, (x, m) => cornerMove[x * 18 + m]);
-  const tMaps = symmetries(N, (x, m) => T.twist[x * 18 + m]);
-  const aliases = new Uint32Array(16);
-  for (let t = 0; t < N; t++) {
-    orbit(t, tMaps, aliases);
-    for (let s = 0; s < 16; s++) map[s * N + t] = aliases[s];
-  }
-  const reps = [], stabilizers = [];
-  cornerClass.fill(0xffffffff);
-  for (let cp = 0; cp < 40320; cp++) {
-    if (cornerClass[cp] !== 0xffffffff) continue;
-    orbit(cp, cMaps, aliases);
-    let fixed = 0;
-    for (let s = 0; s < 16; s++) {
-      cornerClass[aliases[s]] = reps.length * N;
-      cornerSym[aliases[s]] = inverseSym[s] * N;
-      if (aliases[s] === cp) fixed |= 1 << s;
-    }
-    reps.push(cp);
-    stabilizers.push(fixed);
-  }
-  cornerDistances = new Uint8Array(reps.length * N);
-  cornerDistances.fill(255);
+  const {representatives: reps, stabilizers} = classes(cornerClass, cornerSym, (x,m) => cornerMove[x*18 + m], N);
+  cornerDistances = new Uint8Array(reps.length * N).fill(255);
   cornerDistances[0] = 0;
   const queue = new Uint32Array(cornerDistances.length);
   queue[0] = 0;

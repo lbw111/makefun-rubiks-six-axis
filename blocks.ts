@@ -1,23 +1,20 @@
-import { Cube } from './cube.mjs';
+import { Cube, frames, inFrame } from './cube.mjs';
 import { NEXT1, initTables, COORD, T, cornerParity } from './twophase.mjs';
 import { patterns, cornerMove, cornerDistance } from './pattern.ts';
 import { inverse } from './views.ts';
+import { buildJoint, jointDistance, sliceMoves } from './tables.ts';
 
 // FRONT-LEFT and FRONT-RIGHT upper corners, with the three edges between and
 // below them. A whole-cube rotation carries the same pattern to eleven other places.
-const cornerNames = ['URF', 'UFL', 'ULB', 'UBR', 'DFR', 'DLF', 'DBL', 'DRB'];
-const edgeNames = ['UR', 'UF', 'UL', 'UB', 'DR', 'DF', 'DL', 'DB', 'FR', 'FL', 'BL', 'BR'];
-const faces = 'URFDLB',
-  turns = Array.from({ length: 18 }, (_, i) => new Cube().turn(i));
+const turns = Array.from({ length: 18 }, (_, i) => new Cube().turn(i));
 function pieces(
-  names: string[],
+  count: number,
   used: number[],
   kind: 'cp' | 'ep',
   ori: 'co' | 'eo',
   radix: number,
 ) {
-  const count = names.length,
-    k = used.length,
+  const k = used.length,
     orientations = radix ** k;
   const indices = new Int16Array(count ** k).fill(-1);
   const locations: number[][] = [];
@@ -58,13 +55,11 @@ function pieces(
   }
   return { get, move, size };
 }
-const corners = pieces(cornerNames, [0, 1], 'cp', 'co', 3),
-  edges = pieces(edgeNames, [1, 8, 9], 'ep', 'eo', 2);
-const size = corners.size * edges.size;
-let distances: Uint8Array;
-function table() {
-  if (distances) return;
-  distances = new Uint8Array(size).fill(255);
+function blockTable(cornerIds: number[], edgeIds: number[]) {
+  const corners = pieces(8, cornerIds, 'cp', 'co', 3);
+  const edges = pieces(12, edgeIds, 'ep', 'eo', 2);
+  const size = corners.size * edges.size;
+  const distances = new Uint8Array(size).fill(255);
   const queue = new Uint32Array(size);
   const root = corners.get(new Cube()) * edges.size + edges.get(new Cube());
   queue[0] = root;
@@ -84,76 +79,17 @@ function table() {
     }
   }
   if (end !== size) throw Error('incomplete block graph');
+  return {corners, edges, distances};
 }
-const directions = [
-  [0, 1, 0],
-  [1, 0, 0],
-  [0, 0, 1],
-  [0, -1, 0],
-  [-1, 0, 0],
-  [0, 0, -1],
-];
-const stickerRight = [
-  [1, 0, 0],
-  [0, 0, -1],
-  [1, 0, 0],
-  [1, 0, 0],
-  [0, 0, 1],
-  [-1, 0, 0],
-];
-const stickerDown = [
-  [0, 0, 1],
-  [0, -1, 0],
-  [0, -1, 0],
-  [0, 0, -1],
-  [0, -1, 0],
-  [0, -1, 0],
-];
-const dot = (a: number[], b: number[]) => a.reduce((s, x, j) => s + x * b[j], 0);
-const cross = (a: number[], b: number[]) => [
-  a[1] * b[2] - a[2] * b[1],
-  a[2] * b[0] - a[0] * b[2],
-  a[0] * b[1] - a[1] * b[0],
-];
-const frames: { map: number[]; permutation: number[]; moves: number[] }[] = [];
-for (const up of directions)
-  for (const front of directions) {
-    if (dot(up, front)) continue;
-    const right = cross(up, front);
-    const rotate = (x: number[]) =>
-      x.map((_, j) => x[0] * right[j] + x[1] * up[j] + x[2] * front[j]);
-    const map = directions.map((v) => directions.findIndex((n) => dot(rotate(v), n) === 1));
-    const permutation = Array.from({ length: 54 }, (_, i) => {
-      const face = (i / 9) | 0,
-        dest = map[face],
-        row = (((i % 9) / 3) | 0) - 1,
-        col = (i % 3) - 1;
-      const p = rotate(
-        directions[face].map(
-          (x, j) => x + row * stickerDown[face][j] + col * stickerRight[face][j],
-        ),
-      );
-      return dest * 9 + (dot(p, stickerDown[dest]) + 1) * 3 + dot(p, stickerRight[dest]) + 1;
-    });
-    frames.push({
-      map,
-      permutation,
-      moves: Array.from({ length: 18 }, (_, m) => 3 * map[(m / 3) | 0] + (m % 3)),
-    });
-  }
-function inFrame(cube: Cube, f: (typeof frames)[number]) {
-  const colors = cube.toFacelets();
-  const mapped = new Array(54);
-  for (let i = 0; i < 54; i++) mapped[f.permutation[i]] = faces[f.map[faces.indexOf(colors[i])]];
-  return Cube.fromFacelets(mapped.join(''));
-}
-function search(cube: Cube, bound: number, width: number) {
-  table();
+let twoCorners: ReturnType<typeof blockTable>, threeCorners: ReturnType<typeof blockTable>;
+const axes = [0, 1, 2].map(a => frames.find(f => f.faces[0] === a && f.faces[1] === (a+1)%3));
+function search(cube: Cube, bound: number, width: number, shape: ReturnType<typeof blockTable>, useAxes: boolean) {
+  const {corners, edges, distances} = shape;
   initTables();
   patterns();
   const used = frames;
   const n = used.length,
-    stride = n * 2 + 2;
+    offset = n * 2 + 2, stride = offset + (useAxes ? 9 : 0);
   const cur = new Uint16Array(stride * width),
     tmp = new Uint16Array(stride);
   const expanded = new Uint16Array(stride * width * 18);
@@ -170,6 +106,15 @@ function search(cube: Cube, bound: number, width: number) {
   }
   cur[n * 2] = COORD.URFtoDLF.get(cube) * 2 + cornerParity(cube);
   cur[n * 2 + 1] = COORD.twist.get(cube);
+  if (useAxes) {
+    buildJoint();
+    for (let i = 0; i < axes.length; i++) {
+      const c = inFrame(cube, axes[i]), p = offset + 3*i;
+      cur[p] = COORD.twist.get(c);
+      cur[p+1] = COORD.flip.get(c);
+      cur[p+2] = Math.floor(COORD.FRtoBR.get(c) / 24);
+    }
+  }
   let frontier = 1;
   last[0] = 6;
   for (let depth = 1; depth <= bound; depth++) {
@@ -214,7 +159,19 @@ function search(cube: Cube, bound: number, width: number) {
           path.reverse();
           if (cube.clone().apply(path).isSolved()) return path;
         }
-        const score = 6 * sum + squares + 32 * high + 8 * low + 42 * cd;
+        let score = 6 * sum + squares + 32 * high + 8 * low + 42 * cd;
+        if (useAxes) {
+          for (let a = 0; a < 3; a++) {
+            const p = offset + a*3, from = j*stride + p, move = axes[a].moves[m];
+            const twist = tmp[p] = T.twist[cur[from]*18 + move];
+            const flip = tmp[p+1] = T.flip[cur[from+1]*18 + move];
+            const slice = tmp[p+2] = sliceMoves[cur[from+2]*18 + move];
+            const d = jointDistance(twist, flip, slice);
+            if (d > left) { high = d; break; }
+            score += 60*d;
+          }
+          if (high > left) continue;
+        }
         words[count] = 18 * j + m;
         expanded.set(tmp, count * stride);
         if (buckets[score] === -1) buckets[score] = count;
@@ -229,7 +186,7 @@ function search(cube: Cube, bound: number, width: number) {
         const p = j * stride;
         let h = 17,
           g = 39;
-        for (let i = 0; i < stride; i += 2) {
+        for (let i = 0; i < offset; i += 2) {
           h = Math.imul(h, 1000003) ^ expanded[p + i];
           g = Math.imul(g, 1000033) ^ expanded[p + i + 1];
         }
@@ -246,11 +203,14 @@ function search(cube: Cube, bound: number, width: number) {
   return null;
 }
 
-export function improveBlocks(cube: Cube, incumbent: number[]) {
-  if (incumbent.length < 17) return incumbent;
-  const width = 8192;
-  const forward = search(cube, incumbent.length - 1, width);
+export function improveBlocks(cube: Cube, incumbent: number[], mode: 'original' | 'adjacent' | 'axes' = 'original') {
+  if (incumbent.length < (mode === 'original' ? 17 : 18)) return incumbent;
+  const shape = mode === 'adjacent'
+    ? (threeCorners ??= blockTable([0,1,2], [1,2]))
+    : (twoCorners ??= blockTable([0,1], [1,8,9]));
+  const useAxes = mode === 'axes', width = useAxes ? 6144 : 8192;
+  const forward = search(cube, incumbent.length - 1, width, shape, useAxes);
   if (forward) return forward;
-  const backward = search(inverse(cube), incumbent.length - 1, width);
+  const backward = search(inverse(cube), incumbent.length - 1, width, shape, useAxes);
   return backward ? backward.reverse().map((m) => m + 2 - 2 * (m % 3)) : incumbent;
 }

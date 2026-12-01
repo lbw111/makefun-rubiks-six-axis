@@ -1,7 +1,7 @@
 // A truncated exact distance to the phase-two subgroup. Its sixteen
 // symmetries let us store twist against an orbit of (edge flip, slice).
 // All information is generated from legal turns, starting at the identity.
-import { T } from './twophase.mjs';
+import { T, initTables } from './twophase.mjs';
 
 const N_SLICE = 495;
 const N_TWIST = 2187;
@@ -9,7 +9,7 @@ const N_FLIP_SLICE = 2048 * N_SLICE;
 const MAX_DEPTH = 8;
 const classOf = new Uint32Array(N_FLIP_SLICE);
 const toCanonical = new Uint8Array(N_FLIP_SLICE);
-const twistMap = new Uint16Array(N_TWIST * 16);
+export const twistMap = new Uint16Array(N_TWIST * 16);
 let distances: Uint8Array;
 
 // Three generators: rotate about U, mirror R/L and mirror U/D.
@@ -56,34 +56,42 @@ export function orbit(code: number, maps: Uint32Array[], output: Uint32Array) {
 export const inverseSym = Array.from({length: 16}, (_, s) =>
   (s & 12) + ((s & 4) ? s & 3 : (-s) & 3));
 
-export function buildJoint(sliceMoves: Uint16Array) {
-  if (distances) return;
-  const flipSliceMove = (x: number, m: number) =>
-    T.flip[Math.floor(x / N_SLICE) * 18 + m] * N_SLICE + sliceMoves[(x % N_SLICE) * 18 + m];
-  const flipSliceSym = symmetries(N_FLIP_SLICE, flipSliceMove);
-  const twistSym = symmetries(N_TWIST, (t, m) => T.twist[t * 18 + m]);
-  const aliases = new Uint32Array(16);
-  for (let t = 0; t < N_TWIST; t++) {
-    orbit(t, twistSym, aliases);
-    for (let s = 0; s < 16; s++) twistMap[s * N_TWIST + t] = aliases[s];
+export function classes(classOf: Uint32Array, toCanonical: Uint8Array | Uint16Array, move: (x:number,m:number)=>number, scale: number) {
+  const maps = symmetries(classOf.length, move), aliases = new Uint32Array(16);
+  if (!twistMap[1]) {
+    const orientations = symmetries(N_TWIST, (t, m) => T.twist[t * 18 + m]);
+    for (let t = 0; t < N_TWIST; t++) {
+      orbit(t, orientations, aliases);
+      for (let s = 0; s < 16; s++) twistMap[s * N_TWIST + t] = aliases[s];
+    }
   }
-
-  const representatives: number[] = [];
-  const stabilizers: number[] = [];
+  const representatives: number[] = [], stabilizers: number[] = [];
   classOf.fill(0xffffffff);
-  for (let raw = 0; raw < N_FLIP_SLICE; raw++) {
+  for (let raw = 0; raw < classOf.length; raw++) {
     if (classOf[raw] !== 0xffffffff) continue;
-    const id = representatives.length;
-    representatives.push(raw);
-    orbit(raw, flipSliceSym, aliases);
+    orbit(raw, maps, aliases);
     let fixed = 0;
     for (let s = 0; s < 16; s++) {
-      classOf[aliases[s]] = id * N_TWIST;
-      toCanonical[aliases[s]] = inverseSym[s];
+      classOf[aliases[s]] = representatives.length * N_TWIST;
+      toCanonical[aliases[s]] = inverseSym[s] * scale;
       if (aliases[s] === raw) fixed |= 1 << s;
     }
+    representatives.push(raw);
     stabilizers.push(fixed);
   }
+  return {representatives, stabilizers};
+}
+
+export const sliceMoves = new Uint16Array(495 * 18);
+export function buildJoint() {
+  if (distances) return;
+  initTables();
+  for (let s = 0; s < 495; s++) for (let m = 0; m < 18; m++) {
+    sliceMoves[s * 18 + m] = Math.floor(T.FRtoBR[s * 432 + m] / 24);
+  }
+  const flipSliceMove = (x: number, m: number) =>
+    T.flip[Math.floor(x / N_SLICE) * 18 + m] * N_SLICE + sliceMoves[(x % N_SLICE) * 18 + m];
+  const {representatives, stabilizers} = classes(classOf, toCanonical, flipSliceMove, 1);
 
   const orbitMove = new Uint32Array(representatives.length * 18);
   const align = new Uint16Array(orbitMove.length);

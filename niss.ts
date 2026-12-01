@@ -1,34 +1,10 @@
 import { Cube } from './cube.mjs';
-import { COORD, T, NEXT1, NEXT2, cornerParity, initTables } from './twophase.mjs';
-import { buildJoint, jointDistance } from './tables.ts';
-import { makeViews } from './views.ts';
+import { COORD, T, NEXT1, NEXT2, cornerParity } from './twophase.mjs';
+import { buildJoint, jointDistance, sliceMoves } from './tables.ts';
+import { makeViews, reduceTurns } from './views.ts';
 
 type View = {cube: Cube, restore: (moves: number[]) => number[]};
-const sliceMoves = new Uint16Array(495 * 18);
 
-function initialize() {
-  if (levels.length) return;
-  initTables();
-  for (let s = 0; s < 495; s++) for (let m = 0; m < 18; m++) {
-    sliceMoves[s*18+m] = Math.floor(T.FRtoBR[s*432+m] / 24);
-  }
-  buildJoint(sliceMoves);
-}
-
-function reduce(word: number[]) {
-  const stack: {axis:number, powers:number[]}[]=[];
-  for(const m of word) {
-    const f=Math.floor(m/3), axis=f%3, side=Math.floor(f/3);
-    let last=stack.at(-1);
-    if(!last || last.axis!==axis) {
-      last={axis,powers:[0,0]};
-      stack.push(last);
-    }
-    last.powers[side]=(last.powers[side]+m%3+1)%4;
-    if(!last.powers[0] && !last.powers[1]) stack.pop();
-  }
-  return stack.flatMap(({axis,powers})=>powers.flatMap((p,i)=>p?[3*(axis+3*i)+p-1]:[]));
-}
 type PrefixLevel = { words: Uint32Array, keys: Uint32Array };
 const levels: PrefixLevel[] = [];
 function prefixes() {
@@ -59,7 +35,7 @@ function unpack(code:number, length:number) {
   return result;
 }
 export function improveNiss(cube: Cube, incumbent:number[]) {
-  initialize();
+  buildJoint();
   prefixes();
   let best=incumbent;
   const middle:number[]=[], right:number[]=[];
@@ -72,7 +48,7 @@ export function improveNiss(cube: Cube, incumbent:number[]) {
       if(T.sliceURFtoDLFParity[c*48+code]>left || T.sliceURtoDFParity[e*48+code]>left) return;
       if(left===0) {
         const raw=[...right,...middle.slice(0,depth),...suffix];
-        const reduced=reduce(raw);
+        const reduced=reduceTurns(raw);
         if(reduced.length<best.length) {
           const mapped=view.restore(reduced);
           if(!cube.clone().apply(mapped).isSolved()) throw Error('NISS restoration');
